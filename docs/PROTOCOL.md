@@ -596,7 +596,7 @@ is deliberately excluded from this product table.
 | 5 | `colour_data` | R/W string | HSV, 12 hex digits; schema max 255 | APK converts to SIG HSL; not an observed vendor string |
 | 6 | `scene_data` | R/W string | Schema max 255 | Generic APK compressor; no ordinary firmware write action or live scene validation |
 | 7 | `countdown` | R/W value | Schema 0..43200; firmware setter 0..86400 | Live zero read; shares firmware countdown with DP 101 |
-| 8 | `music_data` | W string | Schema max 255; four-byte raw stream | Firmware unpacks compact state, gated on work mode 3; no local live streaming validation |
+| 8 | `music_data` | W string | Schema max 255; four-byte raw stream | Mode-3 decoder and uniform pulsing renderer; bounded live updates produced visible light/color changes |
 | 33 | `power_memory` | R/W raw | Max 255 bytes | No ordinary firmware write action; alternate route/meaning unestablished |
 | 37 | `rtc_timer` | R/W raw | Max 128 bytes | No ordinary firmware write action; payload semantics unresolved |
 | 38 | `timer_report` | R/W raw | Max 128 bytes | No ordinary firmware write action; payload semantics unresolved |
@@ -712,7 +712,9 @@ vendor opcode `c9 d0 07` or `ca d0 07`, e.g. complete access
 message `c9 d0 07 03` for music. The application routes payload
 length less than two to the mode setter, then setup/apply. Do not
 send an empty payload: this path reads the first byte. These
-commands are statically derived and not live-validated.
+commands are statically derived. Mode 3 entry and return to
+color mode 1 were independently read during bounded live
+streaming tests on Sphere C firmware 0.5.
 
 Ordinary record `01 02 04 03` instead reaches the DP dispatcher,
 where DP 2 has no action. Historical DP 2/DP 102 sequences cannot
@@ -841,42 +843,220 @@ narrower `0..43200` seconds range. Zero cancels the timer.
 The timer reports remaining time in a DP 7-shaped record and
 rearms. At count 1 it reports zero, **toggles power**, applies
 output and reports power. This is not intrinsically an always-off
-timer. Positive-duration expiry, exact scheduling and the larger
-range remain static findings without live validation. A neutral
-DP 101 zero write has live echo and independent readback. See
-[FIRMWARE.md](FIRMWARE.md) for the behavior summary.
+timer. On ARI, 30- and 60-second DP101 timers visibly switched an
+illuminated lamp off, with independent power-off readback. Their
+elapsed-time difference was 30.002 s. The reverse off-to-on
+expiry, exact scheduling under other workloads and the larger
+range remain unvalidated. A neutral DP101 zero write has live
+echo and independent readback. See [FIRMWARE.md](FIRMWARE.md) for
+the behavior summary.
 
 ### Music: DP 8
 
-The panel writes work mode `music` and repeatedly supplies
-microphone-derived DP 8 values. Generic source text consists of
-one mode hex digit, then four hex digits each for hue,
-saturation, value, brightness and temperature. The APK compresses
-this to a four-byte RAW vendor value, retaining compact
-mode/hue/saturation/value; the panel fixes saturation to 1000.
+This describes the captured Sphere C firmware and controlled
+observations on ARI, which reports firmware 0.5. It is a
+reverse-engineered interface, not a vendor specification for all
+Sphere models or firmware versions. Decoder/rendering statements
+are static findings unless identified as observed.
 
-The firmware accepts a four-byte RAW value in work mode 3.
-The compact fields describe mode, hue, saturation and value;
-the exact packing still needs independent streaming validation.
+The firmware runs its own whole-lamp animation. Its music input
+contains compact control values; it supplies no audio stream,
+spectral bands, beat timestamps, pixels or uploaded frames.
 
+#### Enter, update, exit
 
-DP 8 does not itself select music mode. It can set power on
-before its mode check, so an ignored update may have side
-effects. Ordinary typed DP 2 music writes have no action in the
-analyzed dispatcher; the separate one-byte mode path is the
-static candidate described above.
+The following are complete decrypted Mesh Access messages for the
+Tuya/Olight vendor server (company 0x07d0, model 0x0004). They
+still require normal authenticated Mesh transport and the correct
+target element; they are not direct GATT write values.
 
-Rendering changes whole-engine state. Zero in the first color
-field selects zero; a nonzero value invokes a pseudorandom
-generator instead of preserving that hue. SDK field names do not
-establish exact hue fidelity. This record has no LED indices or
-array of colors. No local live streaming validation or public
-production music API is established.
+| Operation | Access message | Meaning |
+|---|---|---|
+| Enter music | `ca d0 07 03` | Bare work-mode value 3 |
+| Music update | `ca d0 07 01 08 00 04 b0 b1 b2 b3` | Family 1, DP8, RAW type 0, length 4 |
+| Return to color | `ca d0 07 01` | Bare mode 1; resumes the currently selected DP102 preset |
+| Return to white | `ca d0 07 00` | Bare mode 0 |
+| Request mode snapshot | `cc d0 07 01 01 02` | Family 1, one requested ID, DP2 |
 
-Understanding and implementing this mode is the first project
-priority. The [technical roadmap](TECH.md#future-work) separates
-that planned work from the wire and firmware facts above.
+`ca` is the unacknowledged write opcode used in the trials. `c9`
+is the acknowledged counterpart accepted by the traced handler.
+Its echo can precede application: acknowledgment is not
+confirmation of mode or visible output.
 
+Power the lamp on separately with standard Generic OnOff. The
+mode command and DP8 updates do not turn actual power on. The DP8
+state setter requires existing work mode 3; its apply routine
+additionally requires power on. Ordinary typed DP2 records are
+not effective mode setters in this dispatcher. The bare mode
+command above is a different grammar.
+
+The mode handler skips setup/application for a redundant request
+matching the already stored mode. Repeated mode 3 writes are
+therefore not a general renderer-reset operation. Use mode
+readback and explicit state transitions when testing.
+
+Send one DP record per update. This firmware route processes only
+the first record of an ordinary family-1 write. Enclosing
+length/type validation and malformed-input behavior are not fully
+characterized; the table gives the well-formed format. Locally,
+DP8 checks its declared data length equals 4 but does not check
+the type byte. Complete transport-side length validation remains
+unresolved; no malformed packets were sent.
+
+#### Four-byte value
+
+Bits in byte 0 are arranged as follows:
+
+```text
+bit:  7   6   5 4   3 2   1 0
+      M   H   0 0    S     V
+
+M = b0 >> 7
+H = ((b0 >> 6) & 1) * 256 + b1
+S = ((b0 >> 2) & 3) * 256 + b2
+V = (b0 & 3) * 256 + b3
+```
+
+Keep unused bits 5:4 zero. H has nine wire bits; S and V each have
+ten. The decoder accepts H0..511 and S/V0..1023 without a 1000
+clamp. Normal operating values use S/V0..1000; the upper wire
+values are statically traced, not live-tested. The familiar hue
+range 0..360 is not a promise that H requests a corresponding
+rendered hue.
+
+| Field | Meaning in the traced firmware |
+|---|---|
+| M, one bit | Stored, but no use identified by the music apply/renderer path; both values produced output in trials |
+| H = 0 | Selects a fixed-red breathing branch |
+| H != 0 | Every applied packet chooses a fresh pseudorandom hue, `PRNG() % 340 + 10`; exact incoming hue is discarded |
+| S | Generic state receives `trunc(S * 255 / 1000)`; the music callback itself hardcodes saturation 255 |
+| V | Nonzero-H branch target, `max(5, trunc(V * 50 / 1000))`; ignored by the H0 breathing branch |
+
+For V0..1000 the target spans 5..50 in the renderer's byte-scale
+brightness units. These are not percentages or calibrated light
+output. V0..119 all map to target 5; V500 maps to 25 and V1000 to
+50. Wire V1020..1023 produces target 51. That target is not the
+displayed brightness. The generic saturation path narrows to a
+byte: S1004..1023 wraps to 0..4 after scaling. S is therefore not
+globally inert, although the selected music callback ignores it
+for its own pixel saturation. S0 still produced colored light in
+controlled trials.
+
+Examples, including the Access opcode:
+
+```text
+ca d0 07 01 08 00 04 0c 00 e8 64
+# M0,H0,S1000,V100: red breathing
+
+ca d0 07 01 08 00 04 0e 01 e8 bc
+# M0,H1,S1000,V700: random hue, brightness target35
+```
+
+#### Rendering and statefulness
+
+The selected music callback computes one color and fills all 41
+logical color pixels identically in each frame. This is separate
+from the Flame preset's spatial/group renderer.
+
+With nonzero H, current brightness normally rises one unit per
+active callback toward the target, then falls toward 2 and rises
+again. Endpoint-only steps and a shared 100-step counter can
+change direction. Repeated updates are not idempotent: each
+randomizes hue and refreshes activity. On every fifth powered
+apply where target differs from current brightness, the apply
+routine resets the nonzero-H envelope toward its upward phase,
+even if those updates repeat the same target. Equal
+target/current applies do not clear that mismatch count.
+
+With H0, brightness changes every fourth active callback, using
+its own direction and shared 40-step counter rather than V's
+target. Endpoint reversals do not reset the shared counter;
+inherited state can produce raised troughs, alternating peaks and
+rebounds. Exhaustive enumeration of the transcribed byte state
+machine found 39 stationary cycles: two take 164 active
+callbacks, 36 take 328, and one takes 336. At a nominal 5 ms per
+callback these span 0.82, 1.64 and 1.68 s. No single breathing
+period or 2..40 excursion is an API guarantee.
+
+Ordinary mode and power changes preserve the envelope fields in
+the traced application paths. The image's normal startup
+initializes shared step count and activity to 1, with current
+brightness, directions, divide counter, age and pending flag
+zero. This differs from assuming every byte starts at zero.
+Actual sleep/retention transitions are not yet measured.
+
+A valid packet in mode 3 while powered off copies the raw input,
+but skips application. Turning on registers music without
+replaying that packet; send a fresh update after power-on. It can
+otherwise resume earlier envelope state. Music state is not part
+of the identified settings-flash persistence.
+
+The callback renders current brightness before advancing it. The
+target floor 5 is not a minimum current brightness: startup may
+render 0 and the usual trough can be 2. V0 is not an off command;
+repeated V0 updates visibly illuminated ARI.
+
+Each packet resets an activity-age counter and sets a pending
+input flag. After 120 active callbacks without another reset,
+activity clears. A pending flag can rearm one further episode.
+When inactive, rendering can hold the final color/brightness. A
+single high-value-packet trial retained visible output for 14 s;
+lower-value single trials were near camera background. Stopping
+packets is not a reliable command for black or off. Exit to an
+explicit mode, or use Generic OnOff for darkness.
+
+#### Timing, readback and unresolved behavior
+
+Timer0 setup programs 240000 counts. Startup clock selection
+matches the official Telink SDK's nominal 48 MHz setting,
+including its associated analog adjustment. Two 60 s optical
+trials independently favored a 328-callback waveform over all 39
+modeled cycles and the 16/24/32/48 MHz timing hypotheses. The
+full-pattern periods were 1.64135 s and 1.64250 s at about 3.3 and
+9.9 packet submissions/s. This supports a nominal 5 ms active
+callback interval, rather than assuming that interval to select
+the waveform.
+
+The inferred effective count rates, 47.961 and 47.927 MHz, include
+acquisition and software timing. They are not direct oscillator
+measurements. Timer acknowledgment/restart latency, main-loop
+flag coalescing and camera timing prevent a claim of exact
+physical frequency or packet-load clock drift. Packet cadence,
+renderer cadence and LED transmission remain different
+quantities. A separate 30/60-second countdown comparison
+corroborated the nominal 16 MHz System Timer. See [clock
+configuration](FIRMWARE.md#clock-configuration).
+
+Trials submitted at approximately 1, 3.3 and 9.9 updates/s through
+native Mesh. No firmware-defined minimum cadence, maximum
+reliable cadence, radio loss rate or latency bound is known.
+Counts of unacknowledged submissions do not prove every packet
+was applied. A slow vendor read paused the daemon's sender for
+5.65 s in one trial; its deliberate drops left the device holding
+output rather than replaying old samples. That arbitration is
+daemon behavior, not an intrinsic firmware packet-rate limit.
+
+Readback confirms a stored work mode through a complete burst
+containing a bare mode byte and other product records. The
+request need not filter the resulting snapshot. No reliable DP8
+readback of the current random hue, instantaneous envelope,
+activity timer or callback pointer is established. Reconstructing
+output from the last transmitted packet alone is insufficient.
+
+Controlled Flame -> music -> Flame recordings distinguish
+hue-zero music's regular pulsing from Flame's irregular flicker.
+Starting music from Red Light also produces pulsing while
+retaining that preset in readback. These optical observations
+corroborate the separate renderer path; they are not RAM probes.
+
+Remaining unknowns include any hidden role of M outside the
+traced references, generic-state interactions of S, live behavior
+above nominal field ranges, precise initial/retained state across
+sleep/power transitions, timing under other workloads, complete
+physical color calibration, proxy streaming behavior and
+compatibility with other builds. No exact-color,
+immediate-brightness, fixed-phase or per-pixel control contract
+is established for DP8.
 ### Sleep, defaults, game and water
 
 DP 104 stores its byte persistently and affects sleep
@@ -928,7 +1108,7 @@ scheduling, a safe clock query, or scene/pixel upload.
 | Activate solid color | Activate Color Wheel; HSL Set | Current GUI path; subsequent wheel edits update HSL |
 | Phone picker entry | Power on if needed; DP 2; DP 102 | Phone's power step is not automatically part of daemon activation |
 | Read countdown | READ DP 101 | Preserve other snapshot records and missing-ID information |
-| Set/cancel countdown | DP 101 VALUE; zero cancels | Firmware expiry toggles power; positive expiry not live-validated |
+| Set/cancel countdown | DP 101 VALUE; zero cancels | Firmware expiry toggles power; 30/60s on-to-off expiry observed |
 
 Preset selection and current mode are separate API state.
 Connection-generation caches can become unknown on reconnect;
@@ -1093,8 +1273,8 @@ public reference.
 | Standard lighting | Primary OnOff, Lightness, HSL and CTL Temperature Get/Set | Physical CTL effect; settled HSL quantization; emitter gamut |
 | Vendor reads | DPs 7,101,102,103,104 and validated bare mode 1 in complete bursts | Other live modes; alternate firmware response shapes |
 | Effects | Independent selection/readback trials; recorded classification of all 25 gallery presets (six steady, 19 animated) | Hidden-preset live behavior; firmware-version equivalence |
-| Countdown | DP 101 zero write and independent readback | Positive expiry, timing and larger static range |
-| Music | Panel/APK path and firmware four-byte handler | Live one-byte mode selection/streaming and exact output behavior |
+| Countdown | Zero write/readback; 30/60s on-to-off expiry and power readback | Off-to-on expiry, timing under load and larger static range |
+| Music | Codec, uniform renderer/state model, controlled synthetic response and nominal clock discrimination | Exact physical timing, live audio behavior, retention, generic-state interactions and proxy streaming |
 | Sleep/defaults | Firmware policy and reset semantics | Live delays, radio wake and persistence consequences |
 | Vendor client | Composition presence and standard Tuya role | Product-specific actions or publications |
 | Pixels | Internal logical 41-pixel engine | Physical mapping or external per-pixel control |

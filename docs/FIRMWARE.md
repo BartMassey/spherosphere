@@ -3,21 +3,51 @@
 This is an original summary of observed behavior and analysis
 conclusions for one Sphere C build. It contains no firmware
 bytes, decompiled code, extracted lookup tables, or acquisition
-procedures. Protocol facts used by Spherosphere are documented
-in [PROTOCOL](PROTOCOL.md).
+procedures. Protocol facts used by Spherosphere are documented in
+[PROTOCOL](PROTOCOL.md).
 
 ## Processor identity
 
 The analyzed code belongs to Telink's proprietary 32-bit TC32
-instruction-set family. TC32 is not ARM. The exact fitted MCU
-and physical flash capacity remain unconfirmed.
+instruction-set family. TC32 is not ARM. The exact fitted MCU and
+physical flash capacity remain unconfirmed.
+
+## Clock configuration
+
+Startup selects nominal 48 MHz active system/CPU clock. Its
+clock-select byte and analog adjustment match the official
+[Telink SDK clock initializer][clock-c] and
+[48 MHz enumeration][clock-h]. This is a strong implementation
+fingerprint, not a unique chip/package identification.
+
+Timer0 is programmed for 240000 counts, nominally 5 ms. Long
+optical recordings discriminated the renderer's possible state
+cycles and corroborated that interval. A separate countdown
+experiment corroborated the nominal 16 MHz System Timer. The
+compatible [documented clock tree][clock-tree] derives both
+clocks from a nominal 24 MHz crystal. Camera timing, IRQ
+handling and main-loop scheduling
+prevent exact oscillator metrology. Temporary clock changes in
+calibration/sleep paths mean this is not a claim that all power
+states run at 48 MHz.
+
+[clock-c]: https://github.com/telink-semi/tc_ble_mesh/blob/655644f04f9200c6fd55cc456f874fa2042c9ab6/vc_debug_tool/ble_lt_mesh/drivers/8258/clock.c#L47-L77
+[clock-h]: https://github.com/telink-semi/tc_ble_mesh/blob/655644f04f9200c6fd55cc456f874fa2042c9ab6/vc_debug_tool/ble_lt_mesh/drivers/8258/clock.h#L61-L67
+[clock-tree]: https://wiki.telink-semi.cn/tools_and_sdk/Driver/doc/kite/html/md__project_1__table_of__content_03__t_s_i__core__features.html
 
 ## Application routing and DP writes
 
 - DP 7 and DP 101 control the same countdown. Expiry toggles
-  power; it is not an unconditional shutdown timer.
+  power; 30/60-second on-to-off expiry was observed on ARI.
+  The reverse off-to-on case remains untested.
 - DP 8 accepts compact music updates in the appropriate mode.
-  Spherosphere does not yet implement music streaming.
+  Experimental streaming produced visible flickering light and
+  color changes in a synthetic test on Sphere C firmware 0.5.
+  Controlled synthetic streams at about 1, 3.3 and 9.9 updates/s
+  were tested. Bounded beat/volume programs on BEN also
+  produced visible color changes with noise and WAV input;
+  sustained synthetic silence selected red. Exact beat latency
+  and microphone/playback-capture behavior remain unverified.
 - DP 102 selects built-in presets and can update the active
   physical-button preset slot. It also powers the light on.
 - DP 103 reports battery state. DP 104 affects sleep policy.
@@ -28,31 +58,31 @@ and physical flash capacity remain unconfirmed.
 
 ## Work mode and reported state
 
-Work mode, rendering effect, and physical-button preset slot
-are separate state. Typed DP 2 writes do not change mode in the
+Work mode, rendering effect, and physical-button preset slot are
+separate state. Typed DP 2 writes do not change mode in the
 examined ordinary dispatcher; a separate vendor command does.
-Read mode with the current preset to interpret the GUI state.
-See [scene readback](PROTOCOL.md) for the implemented messages
-and their validation limits.
+Read mode with the current preset to interpret the GUI state. See
+[scene readback](PROTOCOL.md) for the implemented messages and
+their validation limits.
 
 ## Internal pixels and virtual coordinates
 
 The product manual specifies 41 colored LEDs and 67 white LEDs.
-Analysis supports 41 logical color pixels. Virtual coordinates
-do not establish physical rings, orientation, or a remotely
+Analysis supports 41 logical color pixels. Virtual coordinates do
+not establish physical rings, orientation, or a remotely
 addressable LED map. The earlier 64-RGB recollection was not
 confirmed. Extracted coordinate data is not distributed.
 
 ## Upload-path conclusion and remaining questions
 
 No validated command for arbitrary pixel frames, custom scenes,
-or animation programs has been found. A generic SDK scene
-format does not establish a working Sphere C upload feature.
-Firmware updating is a separate mechanism and is not provided
-by Spherosphere.
+or animation programs has been found. A generic SDK scene format
+does not establish a working Sphere C upload feature. Firmware
+updating is a separate mechanism and is not provided by
+Spherosphere.
 
-Adding custom-content support may require firmware changes.
-Boot acceptance, integrity requirements, recovery and safe
-code-growth space remain unresolved. No modified image has
-been flashed. Music support and a secure remote API precede
-this work in the [roadmap](TECH.md#future-work).
+Adding custom-content support may require firmware changes. Boot
+acceptance, integrity requirements, recovery and safe code-growth
+space remain unresolved. No modified image has been flashed.
+Music support and a secure remote API precede this work in the
+[roadmap](TECH.md#future-work).

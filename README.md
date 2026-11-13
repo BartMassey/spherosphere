@@ -127,6 +127,9 @@ state and selects the corresponding source in the UI.
   name, and select a tile to apply a built-in effect. The small
   preview beside Power follows the selected light's scene and
   brightness; gallery previews stay at a fixed display level.
+- **Music (`music` branch only):** select a source and start or
+  stop a music session. Begin with the short pulse test to check
+  the light's response before using audio.
 - **Manage Spheres (+):** enroll more lights, rename them, or
   forget them locally. **Forget** does not reset the physical
   Sphere or revoke its Mesh membership.
@@ -147,6 +150,86 @@ journalctl --user -u spherosphere.service -n 50
 If the daemon is running but a light is unavailable, check that
 the Sphere is charged and on, and that phone Bluetooth is off.
 Do not delete the state file to troubleshoot a connection.
+
+### Experimental music (`music` branch only)
+
+The `music` branch includes an experimental audio-reactive
+controller. A 10-second synthetic test on Sphere C firmware 0.5
+produced visible flickering light and color changes. Live audio
+response still needs testing and tuning. The daemon checks
+music-mode readback before sending updates.
+These CLI and GUI features require an installation from the
+`music` branch; they are not implemented on `main`.
+
+For a bounded beat experiment, use the client test mode:
+
+```sh
+spherospherectl --device BEN music test --duration 20 --play
+spherospherectl --device BEN music test \
+  --wav /path/to/music.wav --duration 30 --play
+```
+
+Without `--wav`, this generates white-noise percussion at
+90 BPM, with a silent ending to exercise red breathing.
+`--bpm` changes the generated tempo. WAV input accepts integer
+PCM, downmixes to mono, and supports `--offset` in seconds.
+`--play` uses optional `ffplay`; otherwise only the light runs.
+
+The client detects bass-energy onsets and RMS volume. Onsets
+request random colors; subdivisions keep planned packet gaps
+at most 0.5 seconds, including at slow tempos. Active packets
+always use V1000, regardless of volume: smaller targets speed
+up the firmware's brightness cycling and cause faster flicker.
+After 1.5 seconds below -45 dBFS, H0 selects idle red breathing.
+Use `--silence-seconds` and `--silence-db` to tune that threshold.
+This is a simple onset detector, not a musical meter tracker.
+Firmware animates brightness itself; V is a target, not an
+instantaneous light level or a guaranteed flash on each beat.
+
+Tests require an explicit device and last at most 60 seconds.
+They power it on, verify music mode, and power it off at the
+end, on cancellation, or on a handled error. The daemon owns
+the finite schedule even if the client exits unexpectedly.
+Disconnection can prevent off confirmation and is reported.
+No Sphere firmware or preset is changed.
+
+Use `--dry-run` to analyze without connecting to a lamp.
+`--output DIR` saves the analyzed audio, detector results,
+planned packets and final cleanup report. These artifacts
+contain audio and are optional.
+
+Turn the Sphere on first: entering music mode does not power
+it on. Start with a bounded synthetic pulse test:
+
+```sh
+spherospherectl --device ARI control on
+spherospherectl --device ARI music start --duration 10
+spherospherectl --device ARI music status
+spherospherectl --device ARI music stop
+spherospherectl --device ARI control off
+```
+
+For audio, the daemon needs `pactl` and `parec` and access to
+your desktop audio session. System playback uses an output
+monitor; microphone capture uses an input source. The source
+belongs to the computer running the daemon.
+
+```sh
+spherospherectl music sources
+spherospherectl --device ARI music start --source system
+```
+
+Use `--source microphone` for microphone input. Sensitivity
+adjusts the response; `--brightness` sets a ceiling from 0 to
+1000. Audio sessions continue until stopped, including after
+the GUI closes. Choosing another lighting mode stops music.
+No captured audio is saved. Disconnects stop streaming; a new
+connection does not automatically restart it.
+
+Stopping attempts to restore the previous white/color mode
+(otherwise white), without rewriting button presets. It does
+not restore the prior power state. If mode readback fails, the
+session reports the uncertainty instead of claiming success.
 
 ## Settings and local data
 
@@ -174,8 +257,8 @@ For the investigation behind the software, read the
 
 The next priorities, in order, are:
 
-1. **Music mode:** understand the device's audio-reactive mode
-   and implement useful music controls in Spherosphere.
+1. **Music mode:** validate live audio and refine its response
+   beyond the confirmed synthetic test.
 2. **Secure remote access:** provide a REST API for the daemon,
    allowing an Android app or other client to control lights
    securely over the Internet, with authentication,
@@ -183,8 +266,8 @@ The next priorities, in order, are:
 3. **Custom scenes and animations:** modify the firmware to
    support uploading and playing user-created content.
 
-These are planned capabilities, not features of the current
-release. See the [technical roadmap](docs/TECH.md#future-work)
+Music is experimental on the `music` branch; the other items are
+planned capabilities. See the [technical roadmap](docs/TECH.md#future-work)
 for the implementation questions and existing evidence.
 
 ## License

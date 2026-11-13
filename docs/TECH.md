@@ -296,6 +296,41 @@ replace a regular file or an active listener at the socket path.
 | `lighting` | Supported standard lighting model Gets and Sets. |
 | `effect.*`, `vendor.read` | Guarded preset selection, catalog, and vendor status. |
 | `countdown.*` | Guarded countdown read/set/cancel. |
+| `music.*` | On `music` only: experimental streaming, source discovery and tests. |
+
+On the `music` branch, the client `music test` command analyzes
+white-noise rhythm or PCM WAV into a bounded `music.test`
+program. The CLI, GUI and daemon music features described here
+have not been merged into `main`. The request
+contains `duration` (up to 60 seconds) and an `events` array;
+each event has `at` seconds, `hue` (0 or 1), and `value`
+(0..1000). The first event is at zero; consecutive events are
+0.1..0.5 seconds apart. The daemon validates the whole program
+before changing a device, verifies mode 3, and sends M0/DP8
+through the same serialized sender as ordinary music.
+
+The test powers on automatically. Cleanup attempts power-off
+before mode restoration; both the daemon and the client check
+off, and the client performs an independent final power read.
+A failed stop or restoration does not suppress off. A changed
+transport generation prevents writes through the old session;
+an unreachable lamp cannot be confirmed off. Ordinary audio
+sessions retain their existing mode-restoration behavior.
+
+Audio analysis uses 20 ms blocks, a 150 Hz bass low-pass and
+adaptive onset novelty, with 60/300 ms volume attack/release.
+Offline peak selection uses nearby blocks, so this is a file
+experiment rather than a latency measurement or real-time
+beat tracker. Onset intervals guide subdivisions; additional
+refresh events keep planned gaps within 500 ms. Late events
+are discarded, and actual attempts are limited to 10/s.
+RMS below the quiet threshold for the configured duration
+selects H0, refreshed every 500 ms. Detected BPM is an onset
+interval statistic and can differ from the musical tempo.
+Active beat-test events always use V1000. Volume only decides
+when sustained quiet selects idle H0/V0; it no longer scales
+V. This avoids the faster brightness cycles at small targets,
+but the firmware still animates its own brightness envelope.
 
 Local request IDs correlate API replies; they are not Mesh
 transaction IDs. Standard models can use their own TIDs, while
@@ -407,10 +442,11 @@ not an effective mode setter in the recovered dispatcher.
 
 DP7 and DP101 share a firmware countdown. The public API limits
 DP101 to 0..43200 seconds. A zero write was acknowledged and
-read back; positive-duration expiry is not live-validated.
-Firmware analysis indicates expiry toggles power, rather than
-unconditionally turning it off. Do not rely on it as a tested
-shutdown timer.
+read back. On ARI, 30/60-second expiry visibly switched the
+lamp off, with independent power-off readback; their elapsed
+difference was 30.002 s. Firmware analysis indicates expiry
+toggles power. Off-to-on expiry remains untested, so callers
+must account for initial power state.
 
 API results distinguish acknowledgment, a reported value,
 independent readback, and visual verification. A cached value
@@ -603,10 +639,11 @@ enrollment compatibility remain broader validation work.
 
 Static firmware evidence, simulated protocol tests, independent
 reads, and visible lamp observations answer different questions.
-Unimplemented areas include custom-scene upload, a finished
-music feature, lockout UI, and a validated positive countdown
-expiry. The original magnetic-charge Sphere remains a separate
-unvalidated device generation.
+Unimplemented areas include custom-scene upload and lockout UI.
+Positive countdown expiry is validated only on-to-off at 30/60 s.
+Experimental music has a visible synthetic-test response; live audio remains
+unverified. The original magnetic-charge Sphere remains a
+separate unvalidated device generation.
 
 ### Shared-controller BlueZ findings
 
@@ -775,8 +812,10 @@ assets are separately licensed and tracked; see
 
 The project priorities are music mode, secure remote control,
 then custom firmware content, in that order. These are roadmap
-items; no music streaming, Internet REST endpoint, or custom
-scene-upload feature is implemented in the current release.
+items. The `music` branch implements experimental streaming;
+synthetic updates have a confirmed visible response, while live
+audio validation remains open. No Internet REST endpoint or
+custom scene-upload feature is implemented.
 
 ### 1. Understand and implement music mode
 
@@ -784,18 +823,60 @@ The captured firmware has a four-byte DP8 handler gated by
 work mode 3, but SDK field names do not establish its visible
 behavior. Ordinary typed DP2 writes are ineffective in the
 traced dispatcher, and a nonzero first color field selects a
-pseudorandom value. Begin by validating mode transitions,
-payload interpretation, and actual light output on the device.
+pseudorandom value. Further validation should refine payload
+interpretation and actual light output on the device.
 The [music protocol section](PROTOCOL.md#music-dp-8) and
 [firmware handler](FIRMWARE.md#application-routing-and-dp-writes)
 record the current evidence.
 
-Implementation then needs an audio-input and feature-extraction
-path, a bounded update cadence suitable for Mesh, start/stop
-and reconnect behavior, and GUI controls. Microphone ownership,
-audio processing, and supported client/source choices remain
-design questions; the roadmap does not assume the light itself
-provides an audio-input stream.
+The experimental `music` implementation uses daemon-owned capture
+and a bounded update cadence, with CLI and GUI session controls.
+The daemon captures local playback or microphone audio using
+`pactl`/`parec`; the light supplies no audio-input stream.
+A synthetic pulse source supports isolated protocol testing.
+Music-mode entry requires independent readback before streaming.
+Pending samples are replaced, not accumulated, and disconnects
+stop the session rather than replaying frames after reconnect.
+
+On 2026-11-11, ARI (Sphere C firmware 0.5) accepted 50 updates
+over 10 seconds through the native Mesh backend. The observer
+reported flickering light and color changes. Mode 3 was read
+before streaming, and color mode 1 was independently read after
+automatic completion, without session or restoration errors.
+The initial trial with the lamp off showed that entering music
+mode does not power it on; turn it on before testing.
+
+Live audio, silence behavior, reliable cadence on the proxy
+transport, precise color interpretation, and visible restoration
+remain validation work. Readback alone does not establish the
+visible appearance of the restored color mode.
+
+Subsequent fixed-camera controls distinguished hue-zero music
+from Flame. The firmware implements a retained envelope, not
+direct brightness samples: H0 ignores the received target;
+nonzero H chooses a fresh pseudorandom hue on every apply. Value
+zero still produces light, and stopping packets can leave a held
+frame. Reproducing the APK audio algorithm is not a project
+requirement.
+
+An exhaustive transcribed state model found 39 H0 cycles with
+164, 328 or 336 callbacks. Two 60 s recordings selected a 328-call
+pattern with periods 1.64135 s and 1.64250 s. Combined with the
+clock initializer, these corroborate a nominal 48 MHz Timer0 and
+5 ms callback interval; software/acquisition latency prevents
+exact oscillator measurement. See the [music
+protocol](PROTOCOL.md#music-dp-8) for field semantics, state
+transitions and remaining evidence limits.
+
+On 2026-11-13, BEN (Sphere C firmware 0.5) ran a 20-second
+white-noise rhythm and a 30-second `collectathon.wav` excerpt
+through the client test mode. The daemon submitted all 56/90
+planned packets with no host drops or skipped events. Camera
+recordings showed changing colors and red during the synthetic
+quiet tail. Both tests ended off with independent power reads.
+These observations do not prove every unacknowledged packet
+was applied or establish exact audio-to-light latency. No live
+microphone or playback-monitor capture was tested here.
 
 ### 2. Provide a secure Internet-accessible REST API
 
