@@ -160,6 +160,21 @@ brightness_slider = root.findChild(QObject, "brightnessSlider")
 assert shared_controls is not None
 assert pages is not None
 assert power_button is not None
+badge = root.findChild(QObject, "connectionStatusLabel")
+backend._put(device="0x0149", connected=True, serviceAvailable=True, capabilities={"power": True})
+app.processEvents()
+assert badge.property("text") == "Mesh attached"
+backend._put(powerUnavailable=True)
+app.processEvents()
+assert badge.property("text") == "No reply"
+assert state_label.property("text") == "Power unknown"
+assert power_button.property("text") == "Check power"
+backend._put(powerUnavailable=False, power=False)
+app.processEvents()
+assert badge.property("text") == "Connected"
+assert state_label.property("text") == "Light off"
+assert power_button.property("text") == "Turn on"
+backend._put(connected=False, serviceAvailable=False, power=None, capabilities={}, device="")
 assert brightness_slider is not None
 assert shared_controls.property("visible")
 assert root.findChildren(QObject, "brightnessSlider") == [brightness_slider]

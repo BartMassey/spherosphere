@@ -243,13 +243,14 @@ ApplicationWindow {
             }
 
             Rectangle {
+                readonly property bool confirmed: sphere.connected && typeof sphere.power === "boolean"
                 implicitWidth: connectionText.implicitWidth + 24
                 implicitHeight: 30
                 radius: 15
-                color: sphere.connected
+                color: confirmed
                        ? (root.darkMode ? "#1a453e" : "#e2f5ed")
                        : (root.darkMode ? "#3a3444" : "#f0eaf0")
-                border.color: sphere.connected ? root.success : root.borderColor
+                border.color: confirmed ? root.success : root.borderColor
                 border.width: 1
 
                 Label {
@@ -263,8 +264,10 @@ ApplicationWindow {
                              : qsTr("Daemon offline"))
                           : (sphere.enrollment || ({})).active ? qsTr("Enrolling")
                           : !sphere.selectedDevice ? qsTr("No Sphere")
-                          : sphere.connected ? qsTr("Connected") : qsTr("Mesh offline")
-                    color: sphere.connected ? root.success : root.muted
+                          : !sphere.connected ? qsTr("Mesh offline")
+                          : sphere.powerUnavailable ? qsTr("No reply")
+                          : parent.confirmed ? qsTr("Connected") : qsTr("Mesh attached")
+                    color: parent.confirmed ? root.success : root.muted
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                 }
@@ -490,7 +493,8 @@ ApplicationWindow {
                         Label {
                             objectName: "sphereStateLabel"
                             Layout.fillWidth: true
-                            text: !sphere.connected || sphere.power !== true ? qsTr("Light off")
+                            text: !sphere.connected || typeof sphere.power !== "boolean" ? qsTr("Power unknown")
+                                  : !sphere.power ? qsTr("Light off")
                                   : (sphere.effectActive || sphere.colorModeActive) && root.effectLabel() !== ""
                                     ? (sphere.previewStateSource === "saved"
                                        ? qsTr("Last known: %1").arg(root.effectLabel()) : root.effectLabel())
@@ -506,10 +510,11 @@ ApplicationWindow {
 
                     Button {
                         objectName: "powerButton"
-                        text: sphere.power ? qsTr("Turn off") : qsTr("Turn on")
+                        readonly property bool unknown: typeof sphere.power !== "boolean"
+                        text: unknown ? qsTr("Check power") : sphere.power ? qsTr("Turn off") : qsTr("Turn on")
                         enabled: root.controlsReady && root.capability("power")
                         highlighted: !sphere.power
-                        onClicked: sphere.setPower(!sphere.power)
+                        onClicked: unknown ? sphere.refresh() : sphere.setPower(!sphere.power)
                         Accessible.name: text
                     }
                 }

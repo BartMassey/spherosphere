@@ -563,6 +563,18 @@ the daemon is reachable but its Bluetooth transport is not
 ready. **Daemon busy** means a request timed out and may still
 finish; reconnecting never repeats a lighting write.
 
+**Mesh attached** means the daemon has a local session and
+the app has yet to confirm the selected Sphere's power.
+**Connected** means a power response was received. It does
+not guarantee that the next request will succeed.
+
+If the Sphere fails to answer a power read, the app shows
+**No reply** and **Power unknown**. It skips the remaining
+refresh requests so they cannot each add another timeout.
+Use **Check power** to try reading again. If a power change
+goes unacknowledged, the app checks power once without
+repeating the change.
+
 Device API errors do not mark the daemon offline. Errors remain
 visible until dismissed; dismissing a device error does not
 hide a daemon outage. Controls pause during commands and while
@@ -592,6 +604,30 @@ inspect `last_failure` and the system Mesh service journal too.
 Check the light's charge, power and range, and keep phone
 Bluetooth disabled while diagnosing competing connections.
 Do not delete state to troubleshoot a connection.
+
+In a dedicated generic Mesh setup, compare the controller
+reserved by the system service with the ordinary adapters.
+
+```sh
+systemctl cat bluetooth-mesh.service
+bluetoothctl list
+```
+
+If the reserved MAC appears in the ordinary list, the Mesh
+daemon has lost exclusive use of its radio. This can happen
+when the controller is reset while the service stays active.
+Check for other connections on that radio before restarting
+the system service. Its launcher powers the radio off to
+reserve it again.
+
+```sh
+sudo systemctl restart bluetooth-mesh.service
+systemctl --user restart spherosphere.service
+spherospherectl --device ARI control read
+```
+
+Substitute the enrolled name for ARI. This recovery applies
+only to the dedicated controller setup described above.
 
 To follow an enrollment attempt, run these in separate terminals
 before starting discovery:

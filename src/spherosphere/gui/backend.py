@@ -155,6 +155,7 @@ class SphereBackend(QObject):
             "errorDetails": {},
             "capabilities": {},
             "power": None,
+            "powerUnavailable": False,
             "lightness": None,
             "temperature": None,
             "hsl": {},
@@ -202,6 +203,7 @@ class SphereBackend(QObject):
     errorDetails = Property("QVariant", lambda self: self._get("errorDetails"), notify=stateChanged)
     capabilities = Property("QVariant", lambda self: self._get("capabilities"), notify=stateChanged)
     power = Property("QVariant", lambda self: self._get("power"), notify=stateChanged)
+    powerUnavailable = Property(bool, lambda self: self._get("powerUnavailable"), notify=stateChanged)
     lightness = Property("QVariant", lambda self: self._get("lightness"), notify=stateChanged)
     temperature = Property("QVariant", lambda self: self._get("temperature"), notify=stateChanged)
     hsl = Property("QVariant", lambda self: self._get("hsl"), notify=stateChanged)
@@ -437,7 +439,7 @@ class SphereBackend(QObject):
         self._refresh_queued = False
         self._queue = deque(request for request in self._queue if request.target is None)
         self._verification = {}
-        self._put(device=address, power=None, lightness=None, temperature=None,
+        self._put(device=address, power=None, powerUnavailable=False, lightness=None, temperature=None,
                   hsl={}, effect={}, effectActive=False, colorModeActive=False,
                   workMode=None,
                   previewKind="unknown", previewStateSource="unknown",
@@ -571,7 +573,7 @@ class SphereBackend(QObject):
             and socket_identity != self._socket_identity
         )
         if not connected or changed_generation or replaced_daemon:
-            self._put(effectActive=False, colorModeActive=False,
+            self._put(power=None, powerUnavailable=False, effectActive=False, colorModeActive=False,
                       workMode=None, previewKind="unknown", previewStateSource="unknown")
         self._socket_identity = socket_identity
         was_connected = self._state["connected"]
@@ -647,6 +649,14 @@ class SphereBackend(QObject):
                     return
                 if result is not None:
                     self._accept(field, result)
+                elif field == "power" and error and error.get("code") == "unavailable":
+                    # A local Mesh attachment can outlive the radio. Avoid
+                    # queuing a separate timeout for each remaining model.
+                    self._refresh_queued = False
+                    self._put(power=None, powerUnavailable=True)
+                    if not self._state["errorMessage"]:
+                        self._error(error, action="Reading power")
+                    return
                 elif (
                     error is not None
                     and field != "battery"
@@ -666,7 +676,7 @@ class SphereBackend(QObject):
             self.stateChanged.emit()
         state = result.get("state", {})
         if field == "power" and isinstance(state, dict):
-            self._put(power=state.get("effective"))
+            self._put(power=state.get("effective"), powerUnavailable=False)
         elif field == "lightness" and isinstance(state, dict):
             self._put(lightness=state.get("present"))
         elif field == "temperature" and isinstance(state, dict):
@@ -756,7 +766,11 @@ class SphereBackend(QObject):
         def done(result: dict | None, error: dict | None) -> None:
             if error is not None:
                 self._error(error, action=action)
-                if field == "effect":
+                if field == "power" and error.get("code") == "unavailable":
+                    self._put(pending=False, pendingAction="", power=None, powerUnavailable=True)
+                    # The write may have worked even though the reply was lost.
+                    self._refresh_field("power", preserve_error=True)
+                elif field == "effect":
                     self._put(effectActive=False, colorModeActive=False)
                     self._read_effect(
                         finish_pending=True,
@@ -779,7 +793,7 @@ class SphereBackend(QObject):
 
         self._enqueue(_Request(method, params, done, timeout_ms=timeout_ms))
 
-    def _refresh_field(self, field: str) -> None:
+    def _refresh_field(self, field: str, *, preserve_error: bool = False) -> None:
         """Read back the changed state without queuing an unrelated full scan."""
         if not self._state["connected"]:
             return
@@ -794,7 +808,10 @@ class SphereBackend(QObject):
             if result is not None:
                 self._accept(field, result)
             elif error is not None:
-                self._error(error, action=f"Reading {field}")
+                if field == "power" and error.get("code") == "unavailable":
+                    self._put(power=None, powerUnavailable=True)
+                if not preserve_error or not self._state["errorMessage"]:
+                    self._error(error, action=f"Reading {field}")
 
         self._enqueue(_Request(method, params, done))
 

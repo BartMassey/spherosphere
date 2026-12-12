@@ -543,6 +543,64 @@ def test_ordinary_change_reads_back_only_changed_state(app, socket_path, operati
         service.close()
 
 
+def test_power_read_timeout_stops_refresh_until_retry(app, socket_path):
+    def handler(request):
+        if request["method"] == "control":
+            return {"ok": False, "error": {
+                "code": "unavailable", "message": "Sphere did not answer OnOff Get",
+            }}
+        return standard_handler(request)
+
+    service = FakeService(socket_path, handler)
+    backend = SphereBackend(socket_path, poll_connected_ms=60000)
+    try:
+        until(app, lambda: backend.powerUnavailable)
+        assert backend.connected and backend.serviceAvailable
+        assert backend.power is None and "OnOff Get" in backend.errorMessage
+        assert [item["method"] for item in service.requests] == [
+            "device.list", "status", "control",
+        ]
+        backend._poll_status()
+        until(app, lambda: not backend._status_due)
+        assert backend.powerUnavailable
+        service.handler = standard_handler
+        backend.refresh()
+        until(app, lambda: backend.battery == 87)
+        assert backend.power is True and not backend.powerUnavailable
+        assert all(item["params"]["command"] == "read"
+                   for item in service.requests if item["method"] == "control")
+    finally:
+        backend.close()
+        service.close()
+
+
+@pytest.mark.parametrize("read_works", [True, False])
+def test_power_write_timeout_checks_only_power(app, socket_path, read_works):
+    def handler(request):
+        command = request["params"].get("command")
+        if request["method"] == "control" and (command == "off" or not read_works):
+            return {"ok": False, "error": {
+                "code": "unavailable", "message": f"Missing {command} reply",
+            }}
+        return standard_handler(request)
+
+    service = FakeService(socket_path, standard_handler)
+    backend = SphereBackend(socket_path, poll_connected_ms=60000)
+    try:
+        until(app, lambda: backend.battery == 87)
+        before = len(service.requests)
+        service.handler = handler
+        backend.setPower(False)
+        until(app, lambda: not backend.pending and backend._active is None and not backend._queue)
+        assert [item["params"].get("command") for item in service.requests[before:]] == ["off", "read"]
+        assert "Missing off reply" in backend.errorMessage
+        assert backend.powerUnavailable == (not read_works)
+        assert backend.power is (True if read_works else None)
+    finally:
+        backend.close()
+        service.close()
+
+
 def test_daemon_loss_and_restart_are_distinct_from_mesh_failure(app, socket_path):
     service = FakeService(socket_path, standard_handler)
     backend = SphereBackend(socket_path, poll_connected_ms=60000, poll_waiting_ms=60000)
