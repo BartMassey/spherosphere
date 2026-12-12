@@ -118,6 +118,21 @@ async def test_local_transport_acquires_bluez_mtu_before_reading_it(monkeypatch)
     assert sphere_transport.GattBearer(client).max_frame == 66
 
 
+async def test_cancelled_mtu_acquisition_releases_connected_client(monkeypatch):
+    from bleak.backends.bluezdbus import client as bluez_client
+
+    class FakeBlueZBackend:
+        async def _acquire_mtu(self):
+            raise asyncio.CancelledError
+
+    client = SimpleNamespace(_backend=FakeBlueZBackend(), disconnect=AsyncMock())
+    monkeypatch.setattr(bluez_client, "BleakClientBlueZDBus", FakeBlueZBackend)
+    monkeypatch.setattr(sphere_transport, "connect_local", AsyncMock(return_value=client))
+    with pytest.raises(asyncio.CancelledError):
+        await sphere_transport.LocalTransport().connect("device")
+    client.disconnect.assert_awaited_once()
+
+
 async def test_local_transport_uses_minimum_mtu_if_acquisition_fails(monkeypatch):
     from bleak.backends.bluezdbus import client as bluez_client
 
@@ -579,6 +594,23 @@ async def test_find_proxy_node_matches_fresh_network_id():
     assert match.device.address == "proxy"
     assert len(candidates) == 1
     assert scanner.running is False
+
+
+async def test_find_proxy_node_during_discovery_keeps_scan_running():
+    network_id = bytes.fromhex("3ecaff672f673370")
+    scanner = CallbackScanner()
+    scanner.running = True
+    scanner.start = AsyncMock(side_effect=AssertionError("duplicate discovery"))
+    future = asyncio.create_task(sphere_transport.find_proxy_node(
+        scanner, network_id, timeout=1, poll_interval=0.001,
+        already_scanning=True, stop_after=False,
+    ))
+    await asyncio.sleep(0)
+    scanner.callback(device("new"), advertisement({PROXY_SERVICE: b"\x00" + network_id}))
+    match, _ = await future
+    assert match.device.address == "new"
+    assert scanner.running and scanner.callback is None
+    scanner.start.assert_not_awaited()
 
 
 def test_node_identity_verification():

@@ -224,6 +224,7 @@ async def find_proxy_node(
     poll_interval: float = 1.0,
     *,
     stop_after: bool = True,
+    already_scanning: bool = False,
     identity_netkey: bytes | None = None,
     node_addresses: tuple[int, ...] = (),
     prefer_node_identity_for: float = 0.0,
@@ -235,8 +236,9 @@ async def find_proxy_node(
     candidates = {}
     fallback_deadline = None
     discoveries, remove_callback = _fresh_discoveries(scanner)
-    await scanner.start()
     try:
+        if not already_scanning:
+            await scanner.start()
         while True:
             selected = fallback = last_resort = None
             for candidate in proxy_candidates_from_discoveries(discoveries):
@@ -396,6 +398,10 @@ class LocalTransport:
         if isinstance(backend, BleakClientBlueZDBus):
             try:
                 await backend._acquire_mtu()
+            except asyncio.CancelledError:
+                # The caller does not own the connected client until return.
+                await disconnect_quietly(client)
+                raise
             except Exception as exc:
                 backend._mtu_size = 23
                 logger.warning(

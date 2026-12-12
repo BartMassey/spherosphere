@@ -71,6 +71,57 @@ async def test_read_only_live_compatibility(raw, provisioning_service, accepted)
     assert client.disconnected
 
 
+async def test_inspection_bounds_internal_connection_retries(monkeypatch):
+    cancelled = asyncio.Event()
+
+    async def stalled(*args, **kwargs):
+        try:
+            await asyncio.sleep(0.5)
+            pytest.fail("connection budget was ignored")
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(module, "CHECK_CONNECT_SECONDS", 0.01)
+    with pytest.raises(TimeoutError):
+        await module.inspect_candidate(SimpleNamespace(connect=stalled), beacon())
+    assert cancelled.is_set()
+
+
+async def test_compatibility_retry_clears_previous_error_before_provisioning(manager, monkeypatch):
+    target = beacon()
+    attempts = []
+
+    class Scanner:
+        async def stop(self):
+            pass
+
+    async def scan(*args, **kwargs):
+        if attempts:
+            assert manager.status()["candidates"][0]["state"] == "check_retry"
+            assert manager.status()["errors"][0]["error"] == "BearerError"
+        return [target]
+
+    async def inspect(*args):
+        attempts.append(manager.status()["candidates"][0]["state"])
+        if len(attempts) == 1:
+            manager._wake.set()
+            raise module.BearerError("link lost")
+        return {"firmware_version": "0.5"}
+
+    async def commission(*args):
+        assert manager.status()["errors"] == []
+        manager._stop.set()
+
+    manager.transport.scanner = Scanner
+    monkeypatch.setattr(module, "scan_unprovisioned", scan)
+    monkeypatch.setattr(module, "inspect_candidate", inspect)
+    monkeypatch.setattr(manager, "_commission", commission)
+    manager.start(30)
+    await asyncio.wait_for(manager._task, 1)
+    assert attempts == ["checking", "checking"]
+    assert manager.status()["candidates"][0]["state"] == "complete"
+
+
 def test_checkpoint_reserves_full_span_and_retains_keys(manager):
     prov = SimpleNamespace(capabilities=SimpleNamespace(num_elements=6), device_key=b"k" * 16)
     manager._checkpoint(0x100, prov, beacon())
@@ -131,13 +182,13 @@ async def test_configuration_failure_keeps_recovery_record(manager, monkeypatch)
         state["devices"]["0x0100"]["provisioning_complete"] = True
         return 0x100
 
-    async def configure(address):
+    async def configure(address, scanner):
         raise TimeoutError("secret exception detail")
 
     monkeypatch.setattr(module, "provision", provision)
     monkeypatch.setattr(manager, "_configure", configure)
     with pytest.raises(TimeoutError):
-        await manager._commission(beacon(), {"firmware_version": "0.5"})
+        await manager._commission(beacon(), {"firmware_version": "0.5"}, object())
     saved = json.loads(manager.store.path.read_text())
     assert saved["devices"]["0x0100"]["enrollment_pending"]
     assert saved["devices"]["0x0100"]["firmware_version"] == "0.5"
@@ -271,6 +322,22 @@ async def test_configure_does_not_save_new_metadata_as_old_device(manager, monke
     assert not manager.state["devices"]["0x0100"]["enrollment_pending"]
 
 
+async def test_configure_borrows_running_discovery_scanner(manager, monkeypatch):
+    manager._checkpoint(0x100, SimpleNamespace(
+        capabilities=SimpleNamespace(num_elements=6), device_key=b"k" * 16,
+    ), beacon())
+    scanner = SimpleNamespace()
+    async def proxy(actual, *args, **kwargs):
+        assert actual is scanner
+        assert kwargs["already_scanning"] and not kwargs["stop_after"]
+        raise TimeoutError
+
+    monkeypatch.setattr(module, "find_proxy_node", proxy)
+    with pytest.raises(TimeoutError):
+        await manager._configure(0x100, scanner)
+    assert manager.state["devices"]["0x0100"]["enrollment_pending"]
+
+
 @pytest.mark.parametrize("configuration_fails", [False, True])
 async def test_configure_closes_radio_when_persistence_fails(manager, monkeypatch, configuration_fails):
     manager._checkpoint(0x100, SimpleNamespace(capabilities=SimpleNamespace(num_elements=6),
@@ -399,7 +466,7 @@ async def test_reenrolling_selected_identity_moves_active_after_complete(manager
         state["devices"]["0x0100"]["provisioning_complete"] = True
         return 0x100
 
-    async def configure(address):
+    async def configure(address, scanner):
         assert manager.state["active_device"] == "0x0100"
         assert "composition" not in manager.state
         assert manager.state["devices"]["0x0090"]["superseded_by"] == "0x0100"
@@ -407,7 +474,7 @@ async def test_reenrolling_selected_identity_moves_active_after_complete(manager
 
     monkeypatch.setattr(module, "provision", provision)
     monkeypatch.setattr(manager, "_configure", configure)
-    await manager._commission(target, {"firmware_version": "0.5"})
+    await manager._commission(target, {"firmware_version": "0.5"}, object())
 
 
 def test_checkpoint_rejects_span_crossing_bluez_host_reservation(manager):
@@ -449,6 +516,8 @@ async def test_window_expiry_inside_batch_prevents_new_commission(manager, monke
     monkeypatch.setattr(manager, "_commission", commission)
     await manager._run()
     assert len(commissioned) == (0 if expire_during == "inspection" else 1)
+    if expire_during == "inspection":
+        assert manager.status()["candidates"][0]["state"] == "check_incomplete"
 
 
 async def test_window_expiry_during_pending_configuration_stops_next_attempt(manager, monkeypatch):
@@ -727,7 +796,8 @@ async def test_retry_rediscovers_device_and_keeps_scanner_active_until_gatt_fini
         running[0] = True
         return [fresh]
 
-    async def commission(target, details):
+    async def commission(target, details, active_scanner):
+        assert active_scanner is scanner
         assert target is fresh and target is not old
         assert running[0]
         manager._checkpoint(0x100, SimpleNamespace(
@@ -780,7 +850,7 @@ async def test_automatic_enrollment_uses_active_scan_and_saves_default_name_with
         assert scanning[0]
         return {'firmware_version': '0.5'}
 
-    async def commission(actual, details):
+    async def commission(actual, details, active_scanner):
         assert scanning[0]
         assert actual is target
         commissioned.append(actual.uuid)
@@ -882,7 +952,7 @@ async def test_new_advertisement_visible_during_gatt_work(manager, monkeypatch, 
             await release.wait()
         return {"firmware_version": "0.5"}
 
-    async def commission(target, details):
+    async def commission(target, details, active_scanner):
         commissioned.append(target.uuid)
         if blocked_phase == "commission":
             blocked.set()

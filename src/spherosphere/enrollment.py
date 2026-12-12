@@ -36,6 +36,7 @@ PRODUCT_ID = bytes.fromhex("6430647067613068")
 REVISION_05 = bytes.fromhex("00003035303514100002")
 ROOT_METADATA = ("composition", "control_model", "official_config_complete")
 PROXY_IDENTITY_PREFERENCE_SECONDS = 2.0
+CHECK_CONNECT_SECONDS = 15.0
 
 
 def sphere_uuid(uuid: bytes) -> bool:
@@ -47,7 +48,11 @@ async def inspect_candidate(transport, beacon) -> dict | None:
     """Read live GATT services and revision before any provisioning write."""
     if not sphere_uuid(beacon.uuid):
         return None
-    client = await transport.connect(beacon.device, timeout=15)
+    # The BLEDevice connector retries internally and can ignore its
+    # per-connection timeout. Bound only this read-only connection, never
+    # commissioning or its recovery checkpoint.
+    async with asyncio.timeout(CHECK_CONNECT_SECONDS):
+        client = await transport.connect(beacon.device, timeout=CHECK_CONNECT_SECONDS)
     try:
         services = list(client.services)
         if not any(service.uuid.lower() == PROVISIONING for service in services):
@@ -265,7 +270,7 @@ class EnrollmentManager:
             suffix += 1
         return name
 
-    async def _configure(self, address: int) -> None:
+    async def _configure(self, address: int, active_scanner=None) -> None:
         key = f"0x{address:04x}"
         entry = self.state["devices"][key]
         started = self._now()
@@ -275,7 +280,9 @@ class EnrollmentManager:
                     entry.get("address"), key, bool(entry.get("provisioning_complete")))
         if failed_proxy is not None:
             logger.info("deprioritizing Mesh Proxy %s for %s after prior failure", failed_proxy, key)
-        scanner = self.transport.scanner()
+        # Immediately after provisioning, discovery is still running.
+        # Starting it twice on one BlueZ connection raises InProgress.
+        scanner = active_scanner if active_scanner is not None else self.transport.scanner()
         session = None
         config_state = dict(self.state)
         for field in ROOT_METADATA:
@@ -284,6 +291,7 @@ class EnrollmentManager:
             netkey = bytes.fromhex(self.state["netkey"])
             proxy, candidates = await find_proxy_node(
                 scanner, k3(netkey), timeout=10, stop_after=False,
+                already_scanning=active_scanner is not None,
                 identity_netkey=netkey, node_addresses=(address,),
                 prefer_node_identity_for=PROXY_IDENTITY_PREFERENCE_SECONDS,
                 last_failed_address=failed_proxy,
@@ -344,7 +352,9 @@ class EnrollmentManager:
                 # cleanup also fails, while attempting both cleanup actions.
                 pending_error = sys.exception()
                 cleanup_error = None
-                actions = ([session.close] if session is not None else []) + [scanner.stop]
+                actions = [session.close] if session is not None else []
+                if active_scanner is None:
+                    actions.append(scanner.stop)
                 for cleanup in actions:
                     try:
                         await cleanup()
@@ -369,7 +379,7 @@ class EnrollmentManager:
                     for field in ROOT_METADATA:
                         self.state.pop(field, None)
 
-    async def _commission(self, beacon, details) -> None:
+    async def _commission(self, beacon, details, scanner) -> None:
         args = SimpleNamespace(device_uuid=beacon.uuid.hex(), static_oob=None)
         def checkpoint(address, prov, target):
             self._checkpoint(address, prov, target)
@@ -383,7 +393,7 @@ class EnrollmentManager:
         entry["enrollment_pending"] = True
         self._supersede(f"0x{address:04x}")
         self.store.save(self.state)
-        await self._configure(address)
+        await self._configure(address, scanner)
 
     async def _run(self) -> None:
         """Optionally retain the radio lease for the entire enrollment window."""
@@ -417,7 +427,7 @@ class EnrollmentManager:
                 on_discovered=self._discovered if unsubscribe is None else None,
             )
             if not self._window_open():
-                item["state"] = "awaiting_name"
+                item["state"] = "awaiting_name" if self._require_names else "failed"
                 return False
             previous_address = item["beacon"].device.address.lower()
             fresh = next((beacon for beacon in beacons
@@ -426,7 +436,7 @@ class EnrollmentManager:
             if fresh is None:
                 raise BearerError("named Sphere is no longer advertising for provisioning")
             item["beacon"] = fresh
-            await self._commission(fresh, item["details"])
+            await self._commission(fresh, item["details"], scanner)
             completed = True
             return True
         finally:
@@ -558,20 +568,22 @@ class EnrollmentManager:
                             identity = beacon.uuid.hex()
                             self._discovered(beacon)
                             item = self._candidates.get(identity)
-                            if item is None or item["state"] != "found":
+                            if item is None or item["state"] not in ("found", "check_retry"):
                                 continue
                             item["beacon"] = beacon
                             item["state"] = "checking"
                             self._phase = "checking"
                             try:
                                 details = await inspect_candidate(self.transport, beacon)
+                                self._errors = [error for error in self._errors
+                                                if error["address"] != beacon.device.address]
                                 if details is None:
                                     self._rejected.add(identity)
                                     item["state"] = "unsupported"
                                     continue
                                 item["details"] = details
                                 if not self._window_open():
-                                    item["state"] = "found"
+                                    item["state"] = "check_incomplete"
                                     break
                                 if self._require_names:
                                     if item["existing_device"] is None:
@@ -584,12 +596,12 @@ class EnrollmentManager:
                                 try:
                                     # The discovery scanner is still active:
                                     # no human naming pause interrupts GATT.
-                                    await self._commission(beacon, details)
+                                    await self._commission(beacon, details, scanner)
                                     self._candidate_complete(identity, item)
                                 except Exception as exc:
                                     self._candidate_failed(identity, item, exc)
                             except Exception as exc:
-                                item["state"] = "found"
+                                item["state"] = "check_retry"
                                 self._error(beacon.device.address, exc)
                     finally:
                         if unsubscribe is not None:

@@ -231,7 +231,16 @@ Dialog {
                                   ? ((dialog.backend.enrollment || ({})).active
                                      ? qsTr("Could not finish after several attempts. Enrollment continues for other Spheres; stop and start enrollment to retry this one.")
                                      : qsTr("Could not finish. Start discovery to retry."))
-                                  : modelData.state === "retrying" ? qsTr("Connection interrupted. Retrying automatically…")
+                                  : modelData.state === "retrying"
+                                    ? ((dialog.backend.enrollment || ({})).active
+                                       ? qsTr("Connection interrupted. Retrying automatically…")
+                                       : qsTr("Connection interrupted. Start enrollment again."))
+                                  : modelData.state === "check_retry"
+                                    ? ((dialog.backend.enrollment || ({})).active
+                                       ? qsTr("Could not read the firmware version. Retrying when the Sphere is detected again…")
+                                       : qsTr("Could not read the firmware version. Move the Sphere closer and start enrollment again."))
+                                  : modelData.state === "check_incomplete"
+                                    ? qsTr("Enrollment stopped before setup began. Start enrollment again.")
                                   : modelData.state === "recovering"
                                     ? ((dialog.backend.enrollment || ({})).active
                                        ? qsTr("Network details saved. Finishing setup automatically; leave this Sphere on.")
@@ -249,8 +258,11 @@ Dialog {
                 }
             }
             Label {
+                objectName: "enrollmentError"
                 Layout.fillWidth: true
-                visible: !!dialog.backend.managementError || (((dialog.backend.enrollment || ({})).errors || []).length > 0
+                visible: !!dialog.backend.managementError || (!(dialog.backend.enrollment || ({})).active
+                         && ((dialog.backend.enrollment || ({})).errors || []).length > 0
+                         && !dialog.hasState("check_retry") && !dialog.hasState("check_incomplete")
                          && !dialog.hasState("recovering") && !dialog.hasState("complete")
                          && !dialog.hasState("retrying") && !dialog.hasState("failed"))
                 text: dialog.backend.managementError || qsTr("Enrollment failed. Please try again.")

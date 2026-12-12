@@ -375,8 +375,9 @@ Proxy sessions yield their connection for commissioning; the
 native enrollment path temporarily manages the host's radio
 features. A discovery observer stays active through GATT
 handoff so newly arriving candidates can still be shown. The
-scanner is retained through connection rather than disconnecting
-the very discovery object needed for that handoff.
+same scanner stays active for the initial Mesh Proxy lookup
+after provisioning. Starting a second scan on the same BlueZ
+connection can fail with `org.bluez.Error.InProgress`.
 
 The manager allocates a unique default name, retains recovery
 material, and checkpoints ownership-sensitive state before
@@ -384,8 +385,12 @@ Provisioning Data is sent. Standard configuration binds the
 matching models and sets network transmission parameters.
 Compatible devices finish without pausing for user naming.
 
-Failures before ownership transfer can be retried from fresh
-discovery, with a bounded attempt count. Once provisioning may
+The read-only compatibility check limits connection setup to
+15 seconds across internal retries. The `check_retry` state
+waits for another advertisement. A check that succeeds after
+the window closes ends in `check_incomplete` without starting
+provisioning. Automatic provisioning can try up to three times
+before ownership transfer. Once provisioning may
 have installed network data, recovery reuses the saved identity
 and address allocation instead of starting a second identity.
 Stopping a window prevents new attempts while allowing setup

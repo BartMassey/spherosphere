@@ -105,15 +105,25 @@ then the current setup or recovery stage. New discoveries remain
 visible while another light is being configured. If pairing mode
 expires, repeat the button gesture and open another window.
 
+**Checking compatibility** includes connecting to read the
+firmware version. Each connection attempt for this check has
+a 15-second budget. If the check fails, discovery continues
+and the app retries when it sees that Sphere again. Keep the
+Sphere near the Bluetooth adapter used for enrollment.
+
+If the app says **Network details saved**, leave the Sphere
+on and skip the pairing gesture. Let setup finish or restart
+discovery to resume with the saved details.
+
 Unique default names such as `Sphere 123C04` are saved with
 recovery information before network ownership changes. No
 naming prompt interrupts provisioning. Closing the dialog stops
 further attempts but allows an already-started operation to
 finish safely. Enrolled lights and names remain saved.
 
-Pre-provisioning connection failures receive up to three
-attempts per window. After network data might have reached the
-light, recovery uses its saved DeviceKey and reserved address
+After compatibility is confirmed, provisioning gets up to
+three attempts per window. Once network data might have reached
+the light, recovery uses its saved DeviceKey and reserved address
 instead of creating another identity. A later enrollment window
 can retry unfinished configuration. During configuration, the
 daemon briefly prefers the target's verified Node Identity

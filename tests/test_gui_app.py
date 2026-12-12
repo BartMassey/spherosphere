@@ -422,6 +422,23 @@ with tempfile.TemporaryDirectory() as directory:
                                 'remaining_seconds': 100, 'candidates': []})
     app.processEvents()
     assert 'Checking compatibility' in find_visual(dialog.property('contentItem'), 'enrollmentProgress').property('text')
+    banner = find_visual(dialog.property('contentItem'), 'enrollmentError')
+    for state, message in [('check_retry', 'Retrying'), ('checking', 'Checking compatibility'),
+                           ('provisioning', 'Provisioning')]:
+        backend._accept_enrollment({'active': True, 'errors': [{'error': 'BearerError'}],
+                                    'candidates': [{'name': 'BEN', 'state': state}]})
+        app.processEvents()
+        assert not banner.property('visible')
+        assert message in find_visual(dialog.property('contentItem'), 'candidateStatus').property('text')
+    for state in ('check_retry', 'check_incomplete', 'retrying'):
+        backend._accept_enrollment({'active': False, 'errors': [{'error': 'BearerError'}],
+                                    'candidates': [{'name': 'BEN', 'state': state}]})
+        app.processEvents()
+        assert not banner.property('visible')
+        assert 'start enrollment again' in find_visual(dialog.property('contentItem'), 'candidateStatus').property('text').lower()
+    backend._accept_enrollment({'active': False, 'errors': [{'error': 'BearerError'}], 'candidates': []})
+    app.processEvents()
+    assert banner.property('visible')
     candidates = [{'candidate': 'uuid', 'name': 'Sphere123C04', 'state': 'provisioning'}]
     backend._accept_enrollment({'active': True, 'phase': 'provisioning',
                                 'remaining_seconds': 99, 'candidates': candidates})
