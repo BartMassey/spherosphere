@@ -120,7 +120,10 @@ async def async_main(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    return asyncio.run(async_main(parse_args(argv)))
+    try:
+        return asyncio.run(async_main(parse_args(argv)))
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

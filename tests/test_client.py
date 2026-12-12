@@ -6,6 +6,15 @@ from spherosphere import client
 from spherosphere.client import parse_args
 
 
+def test_interrupted_request_exits_quietly(monkeypatch, capsys):
+    async def interrupted_request(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(client, "request", interrupted_request)
+    assert client.main(["health"]) == 130
+    assert capsys.readouterr() == ("", "")
+
+
 def test_vendor_read_accepts_decimal_and_prefixed_ids():
     args = parse_args(["vendor-read", "2", "0x66"])
 
