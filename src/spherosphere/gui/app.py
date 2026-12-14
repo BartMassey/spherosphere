@@ -3,13 +3,63 @@
 from __future__ import annotations
 
 import argparse
+import os
+import subprocess
 import sys
 from pathlib import Path
+
 from ..paths import socket_path as default_socket_path
 
 
 SOURCE_CHECKOUT_ROOT = Path(__file__).resolve().parents[3]
 ICON_NAME = "spherosphere.svg"
+QT_SCALE_OVERRIDES = (
+    "QT_SCALE_FACTOR",
+    "QT_SCREEN_SCALE_FACTORS",
+    "QT_AUTO_SCREEN_SCALE_FACTOR",
+    "QT_ENABLE_HIGHDPI_SCALING",
+    "QT_SCALE_FACTOR_ROUNDING_POLICY",
+    "QT_DEVICE_PIXEL_RATIO",
+    "QT_FONT_DPI",
+    "QT_USE_PHYSICAL_DPI",
+)
+
+
+def apply_xfce_scale(qt_args: list[str]) -> None:
+    """Honor Xfce's separate window scale before Qt initializes X11."""
+    env = os.environ
+    if any(key in env for key in QT_SCALE_OVERRIDES):
+        return
+    if not env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        return
+    if env.get("XDG_SESSION_TYPE", "x11").lower() != "x11":
+        return
+    if "-platform" in qt_args or env.get("QT_QPA_PLATFORM", "xcb").split(":")[0] != "xcb":
+        return
+    # Some Xfce sessions started via Xsession omit XDG_CURRENT_DESKTOP.
+    desktop = env.get("XDG_CURRENT_DESKTOP", "").lower()
+    if desktop and "xfce" not in desktop.split(":"):
+        return
+
+    try:
+        settings = subprocess.check_output(
+            ["xfconf-query", "-c", "xsettings", "-lv"],
+            stderr=subprocess.DEVNULL,
+            timeout=0.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+
+    # Qt already accounts for Xft DPI. Multiplying a custom DPI by
+    # the GTK window scale can make the whole interface too large.
+    values = {}
+    for line in settings.splitlines():
+        fields = line.split()
+        if len(fields) == 2:
+            values[fields[0]] = fields[1]
+    scale = values.get(b"/Gdk/WindowScalingFactor")
+    if values.get(b"/Xft/DPI") == b"96" and scale in (b"2", b"3", b"4"):
+        env["QT_SCALE_FACTOR"] = scale.decode("ascii")
 
 
 def application_icon_path() -> Path | None:
@@ -61,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"details: {exc}", file=sys.stderr)
         return 2
 
+    apply_xfce_scale(qt_args)
     QQuickStyle.setStyle("Material")
     application = QGuiApplication([sys.argv[0], *qt_args])
     application.setApplicationName("Spherosphere")

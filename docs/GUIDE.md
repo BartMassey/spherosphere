@@ -94,6 +94,12 @@ If Xfce asks you to trust the launcher on first use, check
 that the command points to your virtual environment's
 `bin/spherosphere` before confirming.
 
+On Xfce with X11, Spherosphere checks the window scale at
+startup using `xfconf-query`. It applies that scale when the
+Xft DPI is 96 and you have no Qt scaling overrides. If the
+query fails, Qt keeps its usual scaling. For a fractional
+scale, launch with `QT_SCALE_FACTOR=1.7 spherosphere`.
+
 The app follows the desktop palette, supports narrow resizable
 windows and provides keyboard focus and accessible labels.
 Its illustration and icon are original project assets; recorded

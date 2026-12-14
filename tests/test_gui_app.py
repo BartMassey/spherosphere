@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -14,6 +15,74 @@ from spherosphere.gui import app as gui_app
 
 def default_socket_path():
     return gui_app.default_socket_path()
+
+
+@pytest.fixture
+def xfce_settings(monkeypatch):
+    """Simulate a desktop launch without an inherited shell scale."""
+    query = Mock(return_value=b"/Gdk/WindowScalingFactor    2\n/Xft/DPI    96\n")
+    monkeypatch.setattr(subprocess, "check_output", query)
+    with patch.dict(os.environ, {"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"}, clear=True):
+        yield query
+
+
+@pytest.mark.parametrize("desktop", ["", "XFCE", "X-Cinnamon:XFCE"])
+def test_xfce_window_scale_at_default_dpi(xfce_settings, desktop):
+    if desktop:
+        os.environ["XDG_CURRENT_DESKTOP"] = desktop
+    gui_app.apply_xfce_scale([])
+    assert os.environ["QT_SCALE_FACTOR"] == "2"
+
+
+@pytest.mark.parametrize("key", gui_app.QT_SCALE_OVERRIDES)
+def test_xfce_scale_respects_qt_overrides(xfce_settings, key):
+    os.environ[key] = "1.7" if key == "QT_SCALE_FACTOR" else "0"
+    before = os.environ.copy()
+    gui_app.apply_xfce_scale([])
+    assert os.environ == before
+    xfce_settings.assert_not_called()
+
+
+@pytest.mark.parametrize("environment", [
+    {"DISPLAY": ""},
+    {"WAYLAND_DISPLAY": "wayland-0"},
+    {"XDG_SESSION_TYPE": "wayland"},
+    {"XDG_CURRENT_DESKTOP": "KDE"},
+    {"QT_QPA_PLATFORM": "offscreen"},
+])
+def test_xfce_scale_skips_other_desktops_and_platforms(xfce_settings, environment):
+    os.environ.update(environment)
+    gui_app.apply_xfce_scale([])
+    xfce_settings.assert_not_called()
+
+
+def test_xfce_scale_skips_explicit_platform(xfce_settings):
+    gui_app.apply_xfce_scale(["-platform", "offscreen"])
+    xfce_settings.assert_not_called()
+
+
+@pytest.mark.parametrize("settings", [
+    b"/Gdk/WindowScalingFactor 2\n/Xft/DPI 192\n",
+    b"/Gdk/WindowScalingFactor 1\n/Xft/DPI 96\n",
+    b"/Gdk/WindowScalingFactor 2\n",
+    b"/Gdk/WindowScalingFactor bogus\n/Xft/DPI 96\n",
+    b"",
+])
+def test_xfce_scale_requires_default_dpi_and_valid_scale(xfce_settings, settings):
+    xfce_settings.return_value = settings
+    gui_app.apply_xfce_scale([])
+    assert "QT_SCALE_FACTOR" not in os.environ
+
+
+@pytest.mark.parametrize("error", [
+    FileNotFoundError(),
+    subprocess.CalledProcessError(1, "xfconf-query"),
+    subprocess.TimeoutExpired("xfconf-query", 0.5),
+])
+def test_xfce_scale_query_failure_keeps_qt_defaults(xfce_settings, error):
+    xfce_settings.side_effect = error
+    gui_app.apply_xfce_scale([])
+    assert "QT_SCALE_FACTOR" not in os.environ
 
 
 def test_application_icon_path_finds_checkout(monkeypatch, tmp_path):
