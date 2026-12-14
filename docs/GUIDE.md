@@ -66,13 +66,33 @@ against the same state simultaneously.
 
 ### Desktop integration
 
-Packaging includes `spherosphere.desktop` and a scalable icon.
-A virtual-environment installation keeps those files inside
-that environment, which desktop shells usually do not search.
-A distribution package or explicit per-user installation must
-place the launcher and icon under the corresponding
-`XDG_DATA_HOME` application and icon directories and make
-`spherosphere` available on the launcher's `PATH`.
+The virtual environment includes a launcher and scalable icon.
+To add Spherosphere to your application menu, run these commands
+as your normal user. They use `desktop-file-install` from
+`desktop-file-utils` to point the launcher at the installed
+GUI, so you can open it without activating the environment.
+
+```sh
+venv="$HOME/.local/share/spherosphere/venv"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+icon=icons/hicolor/scalable/apps/spherosphere.svg
+install -Dm644 "$venv/share/$icon" "$data/$icon"
+desktop-file-install --dir="$data/applications" \
+  --set-key=Exec --set-value="\"$venv/bin/spherosphere\"" \
+  "$venv/share/applications/spherosphere.desktop"
+```
+
+For a shortcut on the desktop itself, run this in the same
+shell on a desktop that supports file icons, such as Xfce.
+
+```sh
+install -m755 "$data/applications/spherosphere.desktop" \
+  "$(xdg-user-dir DESKTOP)/spherosphere.desktop"
+```
+
+If Xfce asks you to trust the launcher on first use, check
+that the command points to your virtual environment's
+`bin/spherosphere` before confirming.
 
 The app follows the desktop palette, supports narrow resizable
 windows and provides keyboard focus and accessible labels.
